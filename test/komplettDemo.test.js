@@ -307,6 +307,26 @@ test('back in stock: explicit stock status and a sold unit reappearing', () => {
   assert.equal(none.alerts.length, 0);
 });
 
+test('back in stock: suppresses repeated alerts for flapping items within cooldown', () => {
+  const state = createEmptyKomplettDemoState();
+  const cfg = config();
+  const out = { availabilityStatus: 'NotStocked', availabilityQuantity: '0', availabilityText: 'Ej i lager' };
+  applyKomplettDemoPages({ state, pages: [page(HEADSET, [rawProduct(10, { stock: out })])], config: cfg, nowIso: '2026-10-31T10:00:00.000Z' });
+
+  const firstBack = applyKomplettDemoPages({ state, pages: [page(HEADSET, [rawProduct(10)])], config: cfg, nowIso: '2026-10-31T10:10:00.000Z' });
+  assert.deepEqual(firstBack.alerts.map((a) => [a.reason, a.product.id]), [['back-in-stock', '10']]);
+
+  // Flaps out and back 20 minutes later -> suppressed by 6h cooldown.
+  applyKomplettDemoPages({ state, pages: [page(HEADSET, [rawProduct(10, { stock: out })])], config: cfg, nowIso: '2026-10-31T10:20:00.000Z' });
+  const secondBack = applyKomplettDemoPages({ state, pages: [page(HEADSET, [rawProduct(10)])], config: cfg, nowIso: '2026-10-31T10:30:00.000Z' });
+  assert.equal(secondBack.alerts.length, 0);
+
+  // Flaps out and back >6 hours later -> alerts again.
+  applyKomplettDemoPages({ state, pages: [page(HEADSET, [rawProduct(10, { stock: out })])], config: cfg, nowIso: '2026-10-31T16:20:00.000Z' });
+  const thirdBack = applyKomplettDemoPages({ state, pages: [page(HEADSET, [rawProduct(10)])], config: cfg, nowIso: '2026-10-31T16:30:00.000Z' });
+  assert.deepEqual(thirdBack.alerts.map((a) => [a.reason, a.product.id]), [['back-in-stock', '10']]);
+});
+
 test('a product pushed off a full page by newer ones is not treated as sold', () => {
   const state = createEmptyKomplettDemoState();
   const cfg = config();

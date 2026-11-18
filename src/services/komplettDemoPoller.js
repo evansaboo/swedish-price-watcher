@@ -60,6 +60,7 @@ const PRODUCT_RETENTION_MS = 120 * 24 * 60 * 60 * 1000;
 // in a row before it counts as sold out. One flaky render shouldn't produce a
 // "back in stock" alert later.
 const MISSES_BEFORE_GONE = 2;
+const BACK_IN_STOCK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Measured 2026-10-31 at 256 MB: a 3-URL run settled at $0.000447
@@ -611,7 +612,12 @@ export function applyKomplettDemoPages({ state, pages, config, nowIso, alertsEna
 
     const wasAvailable = isAvailable(existing);
     if (!silent && normalized.notifyBackInStock && !wasAvailable && product.inStock) {
-      alerts.push({ reason: 'back-in-stock', feed, product, categoryId, groups: groupRefs });
+      const lastBack = Date.parse(existing.lastBackInStockAt ?? '');
+      const onCooldown = Number.isFinite(lastBack) && (Date.parse(nowIso) - lastBack) < BACK_IN_STOCK_COOLDOWN_MS;
+      if (!onCooldown) {
+        alerts.push({ reason: 'back-in-stock', feed, product, categoryId, groups: groupRefs });
+        existing.lastBackInStockAt = nowIso;
+      }
       existing.basePriceSek = product.priceSek;
     } else if (!silent && threshold > 0 && existing.basePriceSek > 0 && product.priceSek > 0
       && product.priceSek < existing.basePriceSek) {
