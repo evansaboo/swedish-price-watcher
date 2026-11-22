@@ -530,6 +530,29 @@ test('an item is gone after two complete sweeps without it, and alerts when it r
   assert.equal(state.products['deals:2'].missingSince, null);
 });
 
+test('back in stock suppresses repeated alerts for flapping items within 6h cooldown', () => {
+  const state = createEmptyWebhallenState();
+  const config = cfg();
+  apply(state, [page('deals', [compact(1), compact(2, { inStock: false, webQty: 0, storeQty: 0 })])], config, T0);
+
+  const firstBack = apply(state, [page('deals', [compact(1), compact(2)])], config, T1);
+  assert.equal(firstBack.alerts.length, 1);
+  assert.equal(firstBack.alerts[0].reason, 'back-in-stock');
+
+  // Flaps out and back 10 minutes later -> suppressed by 6h cooldown.
+  apply(state, [page('deals', [compact(1), compact(2, { inStock: false, webQty: 0, storeQty: 0 })])], config, T2);
+  const secondBack = apply(state, [page('deals', [compact(1), compact(2)])], config, T3);
+  assert.equal(secondBack.alerts.length, 0);
+
+  // Flaps out and back >6 hours later -> alerts again.
+  const tLater1 = '2026-11-07T16:10:00.000Z';
+  const tLater2 = '2026-11-07T16:20:00.000Z';
+  apply(state, [page('deals', [compact(1), compact(2, { inStock: false, webQty: 0, storeQty: 0 })])], config, tLater1);
+  const thirdBack = apply(state, [page('deals', [compact(1), compact(2)])], config, tLater2);
+  assert.equal(thirdBack.alerts.length, 1);
+  assert.equal(thirdBack.alerts[0].reason, 'back-in-stock');
+});
+
 // ── Cost guard, interval floor, config ─────────────────────────
 
 test('delays, cost guard and config validation', () => {

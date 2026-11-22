@@ -66,6 +66,7 @@ const MAX_PRODUCTS = 6000;
 const PRODUCT_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 // Gone after this many consecutive complete sweeps without the item.
 export const MISSES_BEFORE_GONE = 2;
+const BACK_IN_STOCK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 // Page-count guess for the cost guard before a feed's size is known (at 250/page).
 const UNKNOWN_FEED_PAGES = 5;
 
@@ -349,6 +350,8 @@ export function applyWebhallenPages({ state, pages, config, nowIso, alertsEnable
       const backInStock = !isAvailable(existing) && product.inStock;
       const backGroups = [];
       const dropGroups = [];
+      const lastBack = Date.parse(existing.lastBackInStockAt ?? '');
+      const backOnCooldown = Number.isFinite(lastBack) && (Date.parse(nowIso) - lastBack) < BACK_IN_STOCK_COOLDOWN_MS;
 
       for (const group of scoped) {
         const base = groupBase[group.id];
@@ -360,7 +363,7 @@ export function applyWebhallenPages({ state, pages, config, nowIso, alertsEnable
         }
         if (!eligible(group, feedId) || !groupFiltersMatch(group, product)) continue;
         if (backInStock && config.notifyBackInStock) {
-          backGroups.push(group);
+          if (!backOnCooldown) backGroups.push(group);
           continue;
         }
         const threshold = group.priceDropPct ?? config.notifyPriceDropPercent;
@@ -371,6 +374,7 @@ export function applyWebhallenPages({ state, pages, config, nowIso, alertsEnable
       }
 
       if (backGroups.length || dropGroups.length) {
+        if (backGroups.length) existing.lastBackInStockAt = nowIso;
         const triggered = [...backGroups, ...dropGroups.map((d) => d.group)];
         const order = new Map(config.groups.map((g, i) => [g.id, i]));
         triggered.sort((a, b) => order.get(a.id) - order.get(b.id));
