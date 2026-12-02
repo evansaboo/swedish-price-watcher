@@ -812,7 +812,9 @@ export function createInetPoller({
   }
 
   function isProxyMode() {
-    if (fetchPages === fetchInetAgentPages || state.lastRun?.runStatus === 'PROXY') return true;
+    if (state.lastRun?.runStatus === 'PROXY') return true;
+    if (state.lastRun?.runStatus && state.lastRun.runStatus !== 'PROXY') return false;
+    if (fetchPages === fetchInetAgentPages) return Boolean(resolveWatcherProxyUrl('INET'));
     if (!state.lastRun && fetchPages === fetchInetPages && resolveWatcherProxyUrl('INET')) return true;
     return false;
   }
@@ -949,7 +951,13 @@ export function createInetPoller({
         state.seededGroups = {};
         state.source = 'agent';
       }
-      await resolveInetTemplates({ state, pages, lookup: (ids) => lookupProducts(ids, { logger }), nowIso, logger });
+      await resolveInetTemplates({
+        state,
+        pages,
+        lookup: (ids) => lookupProducts(ids, { logger, allowApifyFallback: run.status !== 'PROXY' }),
+        nowIso,
+        logger,
+      });
     }
     // The agent API reports the list pages it actually requested; an Apify
     // run's page 1 may enqueue more pages than planned (first run, grown feed).
@@ -1098,6 +1106,10 @@ export function createInetPoller({
   async function fastCheck({ reschedule = true } = {}) {
     const config = readConfig();
     if (!config.enabled || state.source !== 'agent' || inFlightPromise || fastInFlight) {
+      if (reschedule) scheduleFast();
+      return null;
+    }
+    if (lookupProducts === lookupInetAgentProducts && !isProxyMode()) {
       if (reschedule) scheduleFast();
       return null;
     }

@@ -212,13 +212,15 @@ async function runHotlistPoll() {
   await Promise.allSettled(pollPromises);
 
   if (hotlistErrors.length && !allCollected.length) {
+    const combinedError = hotlistErrors.join('; ');
     await commitExclusive(async () => {
       state.stats.hotlist = {
         ...(state.stats.hotlist ?? {}),
         lastPollAt: startedAt,
-        lastError: hotlistErrors.join('; ')
+        lastError: combinedError
       };
     });
+    throw new Error(combinedError);
   }
 
   const collected = allCollected;

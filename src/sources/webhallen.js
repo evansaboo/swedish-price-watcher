@@ -5,6 +5,10 @@ import {
   mapWithConcurrency,
   resolveWatcherProxyUrl,
 } from '../services/watcherProxy.js';
+import {
+  resolvePrimaryApifyToken,
+  runWithApifyTokenPool,
+} from '../services/apifyTokenPool.js';
 
 // ═══════════════════════════════════════════════════════════════
 // Webhallen watcher: campaign deals (/se/campaigns) and the
@@ -404,7 +408,7 @@ export function mapWebhallenProduct(raw, feedId) {
 }
 
 export function resolveWebhallenApifyToken() {
-  return process.env.APIFY_TOKEN_WEBHALLEN?.trim() || process.env.APIFY_TOKEN?.trim() || '';
+  return resolvePrimaryApifyToken('APIFY_TOKEN_WEBHALLEN');
 }
 
 function resolveApifyToken() {
@@ -556,7 +560,7 @@ async function fetchWebhallenPagesViaProxy({ planned, proxyUrl, proxyFetch = fet
  */
 export async function fetchWebhallenPages({
   feeds,
-  token = resolveApifyToken(),
+  token,
   ApifyClientClass = ApifyClient,
   proxyUrl,
   proxyFetch = fetchViaWatcherProxy,
@@ -567,6 +571,8 @@ export async function fetchWebhallenPages({
 }) {
   const planned = (Array.isArray(feeds) ? feeds : []).filter((feed) => WEBHALLEN_FEEDS[feed?.id]);
   if (!planned.length) throw new Error('No Webhallen feeds enabled.');
+  const hasExplicitToken = token !== undefined;
+  const fallbackToken = hasExplicitToken ? String(token ?? '').trim() : resolveApifyToken();
 
   const resolvedProxy = proxyUrl !== undefined
     ? String(proxyUrl ?? '').trim()
@@ -583,15 +589,15 @@ export async function fetchWebhallenPages({
       if (proxyResult.pages.some((p) => p?.found)) {
         return proxyResult;
       }
-      if (!token) return proxyResult;
+      if (!fallbackToken) return proxyResult;
       logger.warn?.('[webhallen] Proxy returned no usable pages; falling back to Apify.');
     } catch (error) {
-      if (!token) throw error;
+      if (!fallbackToken) throw error;
       logger.warn?.(`[webhallen] Proxy fetch failed (${error.message}); falling back to Apify.`);
     }
   }
 
-  if (!token) throw new Error('No Apify token configured (APIFY_TOKEN_WEBHALLEN or APIFY_TOKEN).');
+  if (!fallbackToken) throw new Error('No Apify token configured (APIFY_TOKEN_WEBHALLEN or APIFY_TOKEN).');
 
   const startUrls = [];
   for (const feed of planned) {
@@ -613,32 +619,39 @@ export async function fetchWebhallenPages({
     }
   }
 
-  const client = new ApifyClientClass({ token });
-  const run = await client.actor('apify/cheerio-scraper').call({
-    startUrls,
-    additionalMimeTypes: ['application/json'],
-    pageFunction: WEBHALLEN_PAGE_FUNCTION,
-    proxyConfiguration: { useApifyProxy: true },
-    maxRequestsPerCrawl: planned.length * WEBHALLEN_MAX_PAGES_PER_FEED + 2,
-    maxRequestRetries,
-  }, { memory: memoryMbytes, timeout: timeoutSecs });
+  return runWithApifyTokenPool({
+    envVar: 'APIFY_TOKEN_WEBHALLEN',
+    explicitToken: hasExplicitToken ? fallbackToken : null,
+    logger,
+    fn: async (activeToken) => {
+      const client = new ApifyClientClass({ token: activeToken });
+      const run = await client.actor('apify/cheerio-scraper').call({
+        startUrls,
+        additionalMimeTypes: ['application/json'],
+        pageFunction: WEBHALLEN_PAGE_FUNCTION,
+        proxyConfiguration: { useApifyProxy: true },
+        maxRequestsPerCrawl: planned.length * WEBHALLEN_MAX_PAGES_PER_FEED + 2,
+        maxRequestRetries,
+      }, { memory: memoryMbytes, timeout: timeoutSecs });
 
-  let pages = [];
-  if (run?.defaultDatasetId) {
-    const { items } = await client.dataset(run.defaultDatasetId).listItems();
-    pages = Array.isArray(items) ? items : [];
-  }
+      let pages = [];
+      if (run?.defaultDatasetId) {
+        const { items } = await client.dataset(run.defaultDatasetId).listItems();
+        pages = Array.isArray(items) ? items : [];
+      }
 
-  return {
-    run: {
-      id: run?.id ?? null,
-      status: run?.status ?? null,
-      usageTotalUsd: Number.isFinite(run?.usageTotalUsd) ? run.usageTotalUsd : null,
-      runTimeSecs: run?.stats?.runTimeSecs ?? null,
+      return {
+        run: {
+          id: run?.id ?? null,
+          status: run?.status ?? null,
+          usageTotalUsd: Number.isFinite(run?.usageTotalUsd) ? run.usageTotalUsd : null,
+          runTimeSecs: run?.stats?.runTimeSecs ?? null,
+        },
+        pages,
+        urls: startUrls.length,
+      };
     },
-    pages,
-    urls: startUrls.length,
-  };
+  });
 }
 
 export async function fetchApifyRunUsage({ runId, token = resolveWebhallenApifyToken(), ApifyClientClass = ApifyClient }) {

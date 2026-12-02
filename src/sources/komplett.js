@@ -8,6 +8,10 @@ import {
   mapWithConcurrency,
   resolveWatcherProxyUrl,
 } from '../services/watcherProxy.js';
+import {
+  resolvePrimaryApifyToken,
+  runWithApifyTokenPool,
+} from '../services/apifyTokenPool.js';
 
 // The `komplett-category` scan source that used to live here is archived in
 // archive/scrapers/komplettCategory.js (see archive/scrapers/README.md).
@@ -383,7 +387,7 @@ export function mapKomplettDemoProduct(product, categoryId = null, feed = null) 
 }
 
 export function resolveKomplettApifyToken(envVar = 'APIFY_TOKEN_KOMPLETT') {
-  return process.env[envVar]?.trim() || process.env.APIFY_TOKEN?.trim() || '';
+  return resolvePrimaryApifyToken(envVar);
 }
 
 function resolveApifyToken(envVar = 'APIFY_TOKEN_KOMPLETT') {
@@ -476,7 +480,7 @@ export function parseKomplettDemoPageBody({
  */
 export async function fetchKomplettDemoPages({
   categories,
-  token = resolveApifyToken(),
+  token,
   ApifyClientClass = ApifyClient,
   proxyUrl,
   proxyFetch = fetchViaWatcherProxy,
@@ -486,6 +490,8 @@ export async function fetchKomplettDemoPages({
   maxRequestRetries = 2,
 }) {
   if (!Array.isArray(categories) || !categories.length) throw new Error('No Komplett demo categories selected.');
+  const hasExplicitToken = token !== undefined;
+  const fallbackToken = hasExplicitToken ? String(token ?? '').trim() : resolveApifyToken();
 
   const resolvedProxy = proxyUrl !== undefined
     ? String(proxyUrl ?? '').trim()
@@ -518,15 +524,15 @@ export async function fetchKomplettDemoPages({
       if (pages.some((p) => p?.found)) {
         return proxyResult;
       }
-      if (!token) return proxyResult;
+      if (!fallbackToken) return proxyResult;
       logger.warn?.('[komplett-demo] Proxy returned no usable pages; falling back to Apify.');
     } catch (error) {
-      if (!token) throw error;
+      if (!fallbackToken) throw error;
       logger.warn?.(`[komplett-demo] Proxy fetch failed (${error.message}); falling back to Apify.`);
     }
   }
 
-  if (!token) throw new Error('No Apify token configured (APIFY_TOKEN_KOMPLETT or APIFY_TOKEN).');
+  if (!fallbackToken) throw new Error('No Apify token configured (APIFY_TOKEN_KOMPLETT or APIFY_TOKEN).');
 
   const startUrls = categories.map((category) => {
     const userData = { categoryId: String(category.id) };
@@ -537,30 +543,37 @@ export async function fetchKomplettDemoPages({
     };
   });
 
-  const client = new ApifyClientClass({ token });
-  const run = await client.actor('apify/cheerio-scraper').call({
-    startUrls,
-    pageFunction: KOMPLETT_DEMO_PAGE_FUNCTION,
-    proxyConfiguration: { useApifyProxy: true },
-    maxRequestsPerCrawl: startUrls.length + 2,
-    maxRequestRetries,
-  }, { memory: memoryMbytes, timeout: timeoutSecs });
+  return runWithApifyTokenPool({
+    envVar: 'APIFY_TOKEN_KOMPLETT',
+    explicitToken: hasExplicitToken ? fallbackToken : null,
+    logger,
+    fn: async (activeToken) => {
+      const client = new ApifyClientClass({ token: activeToken });
+      const run = await client.actor('apify/cheerio-scraper').call({
+        startUrls,
+        pageFunction: KOMPLETT_DEMO_PAGE_FUNCTION,
+        proxyConfiguration: { useApifyProxy: true },
+        maxRequestsPerCrawl: startUrls.length + 2,
+        maxRequestRetries,
+      }, { memory: memoryMbytes, timeout: timeoutSecs });
 
-  let pages = [];
-  if (run?.defaultDatasetId) {
-    const { items } = await client.dataset(run.defaultDatasetId).listItems();
-    pages = Array.isArray(items) ? items : [];
-  }
+      let pages = [];
+      if (run?.defaultDatasetId) {
+        const { items } = await client.dataset(run.defaultDatasetId).listItems();
+        pages = Array.isArray(items) ? items : [];
+      }
 
-  return {
-    run: {
-      id: run?.id ?? null,
-      status: run?.status ?? null,
-      usageTotalUsd: Number.isFinite(run?.usageTotalUsd) ? run.usageTotalUsd : null,
-      runTimeSecs: run?.stats?.runTimeSecs ?? null,
+      return {
+        run: {
+          id: run?.id ?? null,
+          status: run?.status ?? null,
+          usageTotalUsd: Number.isFinite(run?.usageTotalUsd) ? run.usageTotalUsd : null,
+          runTimeSecs: run?.stats?.runTimeSecs ?? null,
+        },
+        pages,
+      };
     },
-    pages,
-  };
+  });
 }
 
 /**
@@ -600,36 +613,44 @@ async function pageFunction(context) {
 
 export async function fetchKomplettImages({
   ids,
-  token = resolveApifyToken(),
+  token,
   ApifyClientClass = ApifyClient,
   size = 400,
   memoryMbytes = 256,
   timeoutSecs = 90,
 }) {
   const unique = [...new Set((ids ?? []).map((id) => String(id)).filter((id) => /^\d+$/.test(id)))].slice(0, 10);
-  if (!token || !unique.length) return { images: {}, runId: null };
-  const client = new ApifyClientClass({ token });
-  const run = await client.actor('apify/cheerio-scraper').call({
-    startUrls: unique.map((id) => ({
-      url: komplettThumbnailUrl(id, size),
-      userData: { id },
-      // JPEG: Discord can't render AVIF, which Komplett sends when it's accepted.
-      headers: { accept: 'image/jpeg,image/png,image/*;q=0.5' },
-    })),
-    pageFunction: KOMPLETT_IMAGE_PAGE_FUNCTION,
-    additionalMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'],
-    proxyConfiguration: { useApifyProxy: true },
-    maxRequestsPerCrawl: unique.length + 2,
-    maxRequestRetries: 1,
-  }, { memory: memoryMbytes, timeout: timeoutSecs });
-  const images = {};
-  if (run?.defaultDatasetId) {
-    const { items } = await client.dataset(run.defaultDatasetId).listItems();
-    for (const item of items ?? []) {
-      if (item?.ok && item.data && item.id) {
-        images[String(item.id)] = { data: Buffer.from(item.data, 'base64'), contentType: item.type.split(';')[0] };
+  const hasExplicitToken = token !== undefined;
+  const fallbackToken = hasExplicitToken ? String(token ?? '').trim() : resolveApifyToken();
+  if (!fallbackToken || !unique.length) return { images: {}, runId: null };
+  return runWithApifyTokenPool({
+    envVar: 'APIFY_TOKEN_KOMPLETT',
+    explicitToken: hasExplicitToken ? fallbackToken : null,
+    fn: async (activeToken) => {
+      const client = new ApifyClientClass({ token: activeToken });
+      const run = await client.actor('apify/cheerio-scraper').call({
+        startUrls: unique.map((id) => ({
+          url: komplettThumbnailUrl(id, size),
+          userData: { id },
+          // JPEG: Discord can't render AVIF, which Komplett sends when it's accepted.
+          headers: { accept: 'image/jpeg,image/png,image/*;q=0.5' },
+        })),
+        pageFunction: KOMPLETT_IMAGE_PAGE_FUNCTION,
+        additionalMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'],
+        proxyConfiguration: { useApifyProxy: true },
+        maxRequestsPerCrawl: unique.length + 2,
+        maxRequestRetries: 1,
+      }, { memory: memoryMbytes, timeout: timeoutSecs });
+      const images = {};
+      if (run?.defaultDatasetId) {
+        const { items } = await client.dataset(run.defaultDatasetId).listItems();
+        for (const item of items ?? []) {
+          if (item?.ok && item.data && item.id) {
+            images[String(item.id)] = { data: Buffer.from(item.data, 'base64'), contentType: item.type.split(';')[0] };
+          }
+        }
       }
-    }
-  }
-  return { images, runId: run?.id ?? null };
+      return { images, runId: run?.id ?? null };
+    },
+  });
 }

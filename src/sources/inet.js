@@ -5,6 +5,7 @@ import {
   mapWithConcurrency,
   resolveWatcherProxyUrl,
 } from '../services/watcherProxy.js';
+import { resolvePrimaryApifyToken } from '../services/apifyTokenPool.js';
 
 // ═══════════════════════════════════════════════════════════════
 // Inet watcher: campaign deals (/kampanjer) and the outlet (/fyndhornan).
@@ -299,7 +300,7 @@ export function mapInetProduct(raw, feedId) {
 }
 
 export function resolveInetApifyToken() {
-  return process.env.APIFY_TOKEN_INET?.trim() || process.env.APIFY_TOKEN?.trim() || '';
+  return resolvePrimaryApifyToken('APIFY_TOKEN_INET');
 }
 
 function resolveApifyToken() {

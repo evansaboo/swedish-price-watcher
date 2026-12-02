@@ -488,3 +488,48 @@ test('agent campaign sweeps preserve store stock learned from lookups so store-o
   await poller.fastCheckNow();
   assert.equal(sent.length, 0);
 });
+
+test('the agent fetcher falls back to Apify when the proxy fails and a token is available', async () => {
+  const { proxyFetch } = fakeProxy({ '/bargains/products?page=1': { status: 502, body: '' } });
+  let actorCalled = false;
+  class FakeApifyClient {
+    actor() {
+      return {
+        call: async () => {
+          actorCalled = true;
+          return { id: 'run-inet-1', status: 'SUCCEEDED', usageTotalUsd: 0.002, defaultDatasetId: 'ds-1', stats: { runTimeSecs: 4 } };
+        },
+      };
+    }
+    dataset() {
+      return {
+        listItems: async () => ({
+          items: [{
+            feed: 'outlet',
+            page: 1,
+            ok: true,
+            statusCode: 200,
+            totalCount: 1,
+            pageSize: 10,
+            expectedPages: 1,
+            items: [bargainItem('x9', 5000)],
+          }],
+        }),
+      };
+    }
+  }
+  const result = await fetchInetAgentPages({
+    feeds: [{ id: 'outlet' }],
+    proxyUrl: PROXY,
+    proxyFetch,
+    token: 'apify-test-tok',
+    ApifyClientClass: FakeApifyClient,
+    logger: silentLogger,
+    sleep: noSleep,
+  });
+  assert.equal(actorCalled, true);
+  assert.equal(result.run.status, 'SUCCEEDED');
+  assert.equal(result.run.id, 'run-inet-1');
+  assert.equal(result.pages[0].found, true);
+  assert.equal(result.pages[0].products[0].id, 'x9');
+});
